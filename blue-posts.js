@@ -73,13 +73,45 @@ export function announcement(post) {
   return { allowed_mentions: { parse: [] }, embeds: [embed] };
 }
 
-export async function poll(kind, directory, send, get = fetch) {
+async function fetchPosts(kind, get) {
   const response = await get(root + '/' + listings[kind] + '/us?rss=', {
     redirect: 'error', signal: AbortSignal.timeout(15000),
     headers: { Accept: 'application/rss+xml, application/xml, text/xml' },
   });
   if (!response.ok) throw Error('HTTP ' + response.status);
-  const posts = parseFeed(await response.text(), kind);
+  return parseFeed(await response.text(), kind);
+}
+
+// Seed both feeds on upgrade too, even when a previous version saved a baseline.
+export async function announceLatest(directory, send, get = fetch) {
+  const marker = directory + '/latest-v1.sent';
+  try {
+    await readFile(marker);
+    return false;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const feeds = await Promise.all(Object.keys(listings).map(async kind =>
+    [kind, await fetchPosts(kind, get)]));
+  const candidates = feeds.flatMap(([, posts]) => posts)
+    .filter(post => Number.isFinite(Date.parse(post.date)))
+    .sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+  if (!candidates.length) throw Error('No dated US Forever posts found');
+  const latest = candidates[0];
+  for (const [kind, posts] of feeds) {
+    await updateFeed(kind, directory, send, posts, true);
+  }
+  await send(announcement(latest));
+  await writeFile(marker, latest.id);
+  console.log('Posted latest US Forever update:', latest.id);
+  return true;
+}
+
+export async function poll(kind, directory, send, get = fetch) {
+  await updateFeed(kind, directory, send, await fetchPosts(kind, get), false);
+}
+
+async function updateFeed(kind, directory, send, posts, seed) {
   const file = directory + '/' + kind + '.json';
   let previous;
   try {
@@ -88,12 +120,13 @@ export async function poll(kind, directory, send, get = fetch) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  const seen = new Set(previous ?? posts.map(post => post.id));
+  const seen = new Set(previous ?? []);
   async function save() {
     await writeFile(file + '.tmp', JSON.stringify([...seen].slice(-5000)));
     await rename(file + '.tmp', file);
   }
-  if (!previous) {
+  if (!previous || seed) {
+    for (const post of posts) seen.add(post.id);
     await save();
     console.log('US Forever baseline:', kind, seen.size);
     return;
@@ -109,7 +142,19 @@ export async function poll(kind, directory, send, get = fetch) {
 
 export async function trackBluePosts(send) {
   console.log('Tracking US Forever blue posts every five minutes.');
+  let initialized = false;
   for (;;) {
+    if (!initialized) {
+      try {
+        const posted = await announceLatest('/app/data', send);
+        initialized = true;
+        if (posted) await sleep(300000);
+      } catch (error) {
+        console.error('US Forever latest announcement failed:', error.code ?? error.message);
+        await sleep(300000);
+        continue;
+      }
+    }
     for (const kind of Object.keys(listings)) {
       try { await poll(kind, '/app/data', send); }
       catch (error) {

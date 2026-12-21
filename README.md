@@ -32,7 +32,11 @@ Entries without a Forever marker may be missed. Replies sharing a topic URL
 without a distinct post anchor count as one thread.
 
 Look for "US Forever baseline" for both topic and news on first successful
-startup. Initial entries are recorded silently. Keep the blue-posts volume
+startup. On first deployment of this update (including upgrades), the bot posts
+only the newest dated US Forever entry across both feeds. It waits for both
+feeds and retries every five minutes on failure. Check for "Posted latest
+US Forever update" after Discord confirms delivery. The latest-v1.sent file
+prevents repeats on restart. Removing the volume resets this behavior. Keep the blue-posts volume
 and run one replica. Each feed stores up to 5,000 IDs and retries failed
 deliveries on the next poll while the entry remains available.
 If "US Forever poll failed" repeats, check outbound access to Wowhead

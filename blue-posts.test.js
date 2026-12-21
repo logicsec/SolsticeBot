@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { announcement, parseFeed, poll } from './blue-posts.js';
+import { announceLatest, announcement, parseFeed, poll } from './blue-posts.js';
 
 const rss = (...items) => '<rss><channel>' + items.join('') + '</channel></rss>';
 const item = (id, title = 'WoW Forever Hotfixes', path = '/forever/blue-tracker/topic/us/') =>
@@ -47,4 +47,26 @@ test('no backlog, durable deduplication and retry after a failed delivery', asyn
   await run(next);
   await run(next);
   assert.deepEqual(sent.map(url => url.split('/').pop()), ['2', '3']);
+});
+
+test('upgrade sends one newest US card across both feeds and resumes normal polls', async t => {
+  const dir = await mkdtemp(tmpdir() + '/solstice-');
+  t.after(() => rm(dir, { recursive: true }));
+  const sent = [];
+  const send = body => sent.push(body.embeds[0].url);
+  const get = async url => new Response(url.includes('/news/')
+    ? rss(item(4, undefined, '/blue-tracker/news/us/').replace('17:00', '18:00'),
+      item(5, undefined, '/blue-tracker/news/eu/').replace('17:00', '19:00'))
+    : rss(item(2), item(1)));
+  await poll('topic', dir, send, async () => new Response(rss(item(1))));
+  await assert.rejects(announceLatest(dir, send, async () => new Response('', { status: 403 })));
+  await assert.rejects(announceLatest(dir, () => { throw Error('Discord offline'); }, get));
+  assert.equal(await announceLatest(dir, send, get), true);
+  assert.equal(await announceLatest(dir, send, get), false);
+  await poll('news', dir, send, get);
+  await poll('topic', dir, send, get);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /news\/us\/4$/);
+  await poll('topic', dir, send, async () => new Response(rss(item(6), item(2))));
+  assert.equal(sent.length, 2);
 });
