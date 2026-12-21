@@ -1,3 +1,4 @@
+import { removeLegacyCard } from './cleanup.js';
 import { trackBluePosts } from './blue-posts.js';
 import { Client, Events, GatewayIntentBits, PermissionFlagsBits, escapeMarkdown } from 'discord.js';
 import { parseWowLinks, resolveWowLink, wowheadDetails } from './wowhead.js';
@@ -52,8 +53,10 @@ client.once(Events.ClientReady, async ready => {
       if (icon) payload.embeds[0].author.icon_url = icon;
       return postWebhook(payload);
     });
-    await verifyWebhook();
+    const verified = await verifyWebhook();
     console.log('Discord webhook verified for the WoW-linked channel.');
+    void removeLegacyCard(channel.guild.id, channel.id, verified, requestWebhook)
+      .catch(error => console.error('Legacy card cleanup failed', error.code ?? error.name));
   } catch (error) {
     console.error('Discord channel check failed:', error.code ?? error.name);
   }
@@ -86,6 +89,7 @@ async function requestWebhook(url, options = {}) {
     error.code = Number.isInteger(result.code) ? result.code : response.status;
     throw error;
   }
+  if (response.status === 204) return;
   return response.json();
 }
 
