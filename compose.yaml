@@ -7,9 +7,15 @@ services:
       SOLSTICE_BOT_TOKEN: ${SOLSTICE_BOT_TOKEN:-}
       SOLSTICE_CHAT_CHANNEL_ID: ${SOLSTICE_CHAT_CHANNEL_ID:-}
       SOLSTICE_DISCORD_WEBHOOK_URL: ${SOLSTICE_DISCORD_WEBHOOK_URL:-}
+      SOLSTICE_BLUE_POSTS: ${SOLSTICE_BLUE_POSTS:-true}
+    volumes:
+      - blue-posts:/app/data
     networks:
       - main-router
 
 networks:
   main-router:
     external: true
+
+volumes:
+  blue-posts:

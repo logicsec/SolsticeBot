@@ -18,3 +18,24 @@ SOLSTICE_DISCORD_WEBHOOK_URL=[[SOLSTICE_DISCORD_WEBHOOK_URL]]
 5. Send an item link from WoW guild chat. A successful webhook post logs the number of links posted. The webhook output is for Discord readers.
 
 The bot uses native link IDs when available and tries exact Wowhead Forever matches for names. Unresolved names get a Wowhead search link.
+
+## US Forever announcements
+
+Rebuild and redeploy the stack from main. No new credentials are needed.
+The existing verified guild-chat webhook posts Solstice cards without pings.
+Set SOLSTICE_BLUE_POSTS=false and redeploy to pause announcements.
+
+Every five minutes the bot checks Wowhead's Forever US forum and news RSS feeds.
+Only US tracker links with Forever in the title or category, or a WoW Forever
+reference in the description, qualify. Explicit EU titles and categories are excluded.
+Entries without a Forever marker may be missed. Replies sharing a topic URL
+without a distinct post anchor count as one thread.
+
+Look for "US Forever baseline" for both topic and news on first successful
+startup. Initial entries are recorded silently. Keep the blue-posts volume
+and run one replica. Each feed stores up to 5,000 IDs and retries failed
+deliveries on the next poll while the entry remains available.
+If "US Forever poll failed" repeats, check outbound access to Wowhead
+and the feed format. Item links work independently.
+
+Run node --test for offline feed and card tests.

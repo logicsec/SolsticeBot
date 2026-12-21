@@ -1,3 +1,4 @@
+import { trackBluePosts } from './blue-posts.js';
 import { Client, Events, GatewayIntentBits, PermissionFlagsBits, escapeMarkdown } from 'discord.js';
 import { parseWowLinks, resolveWowLink, wowheadDetails } from './wowhead.js';
 
@@ -46,6 +47,11 @@ client.once(Events.ClientReady, async ready => {
       console.log('Waiting for a Discord webhook URL to post Wowhead links.');
       return;
     }
+    if (process.env.SOLSTICE_BLUE_POSTS !== 'false') void trackBluePosts(payload => {
+      const icon = channel.guild.iconURL({ size: 64 });
+      if (icon) payload.embeds[0].author.icon_url = icon;
+      return postWebhook(payload);
+    });
     await verifyWebhook();
     console.log('Discord webhook verified for the WoW-linked channel.');
   } catch (error) {
@@ -98,6 +104,17 @@ function verifyWebhook() {
   return webhookVerification;
 }
 
+async function postWebhook(payload) {
+  const url = new URL(await verifyWebhook());
+  url.searchParams.set('wait', 'true');
+  const posted = await requestWebhook(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!posted.id || posted.channel_id !== SOLSTICE_CHAT_CHANNEL_ID) throw new Error('WebhookPostUnverified');
+}
+
 async function processQueue() {
   if (processing) return;
   processing = true;
@@ -120,17 +137,7 @@ async function processQueue() {
             footer: { text: 'Wowhead Forever · ' + category },
           };
         }));
-        const url = new URL(await verifyWebhook());
-        url.searchParams.set('wait', 'true');
-        const posted = await requestWebhook(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            embeds,
-            allowed_mentions: { parse: [] },
-          }),
-        });
-        if (!posted.id || posted.channel_id !== SOLSTICE_CHAT_CHANNEL_ID) throw new Error('WebhookPostUnverified');
+        await postWebhook({ embeds, allowed_mentions: { parse: [] } });
         console.log('Posted Wowhead links:', resolved.length);
       } catch (error) {
         console.error('Could not post item links:', error.code ?? error.name);
