@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { parseBlizzard, parseNews, poll } from './blue-posts.js';
+import { mentionSolstice, parseBlizzard, parseNews, poll } from './blue-posts.js';
 
 const quote = 'With scheduled weekly maintenance we are increasing the damage of several abilities for Fire and Arcane players.';
 const blue = { id: 31414124, topic_id: 2457893, category_id: 347, topic_slug: 'mage-tuning-incoming-december-22',
@@ -69,4 +69,25 @@ test('failed initial read, failed send and partial outage preserve delivery stat
   await poll(dir, send, feed([blue, { ...blue, id: 55, post_number: 3 }], null));
   await poll(dir, send, get);
   assert.equal(sent.length, 2);
+});
+
+test('only a unique Solstice role can be mentioned', () => {
+  const role = { name: 'Solstice', id: '123456789123456789' };
+  const payload = { allowed_mentions: { parse: [] } };
+  assert.equal(mentionSolstice(payload, []).content, undefined);
+  assert.equal(mentionSolstice(payload, [role, role]).content, undefined);
+  const tagged = mentionSolstice(payload, [role, { name: 'Solstice Officer' }]);
+  assert.equal(tagged.content, '<@&123456789123456789>');
+  assert.deepEqual(tagged.allowed_mentions, { parse: [], roles: [role.id] });
+});
+
+test('role notification context distinguishes initial and subsequent cards', async t => {
+  const dir = await directory(t);
+  const contexts = [];
+  const send = (_, context) => contexts.push(context);
+  const first = rss(article(1));
+  await poll(dir, send, feed([blue], first));
+  await poll(dir, send, feed([blue], first));
+  await poll(dir, send, feed([blue], rss(article(2, 'Forever', 'Raid guide', 'Guide'))));
+  assert.deepEqual(contexts, [{initial:true, blue:true}, {initial:false, blue:false}]);
 });

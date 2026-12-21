@@ -40,3 +40,9 @@ Keep the blue-posts volume and run one replica. The bot stores up to 5,000 IDs i
 resets the initial announcement. After setup, either feed can operate while
 the other is unavailable. Failed sends retry while entries remain in the feeds.
 Look for "Posted US Forever update" in Komodo logs. Run node --test for offline tests.
+
+The initial announcement on a new forever-v2 volume mentions the unique
+Solstice role (case insensitive). Missing or duplicate roles result in a
+quiet card. Item links and subsequent updates never ping. Discord permissions
+and member notification settings affect delivery. Existing v2 installations
+keep their history and do not replay the initial announcement.

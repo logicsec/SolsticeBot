@@ -1,5 +1,5 @@
 import { removeLegacyCard } from './cleanup.js';
-import { trackBluePosts } from './blue-posts.js';
+import { mentionSolstice, trackBluePosts } from './blue-posts.js';
 import { Client, Events, GatewayIntentBits, PermissionFlagsBits, escapeMarkdown } from 'discord.js';
 import { parseWowLinks, resolveWowLink, wowheadDetails } from './wowhead.js';
 
@@ -48,9 +48,13 @@ client.once(Events.ClientReady, async ready => {
       console.log('Waiting for a Discord webhook URL to post Wowhead links.');
       return;
     }
-    if (process.env.SOLSTICE_BLUE_POSTS !== 'false') void trackBluePosts(payload => {
+    if (process.env.SOLSTICE_BLUE_POSTS !== 'false') void trackBluePosts(async (payload, context) => {
       const icon = channel.guild.iconURL({ size: 64 });
       if (icon) payload.embeds[0].author.icon_url = icon;
+      if (context.initial) {
+        const roles = await channel.guild.roles.fetch().catch(() => []);
+        payload = mentionSolstice(payload, roles);
+      }
       return postWebhook(payload);
     });
     const verified = await verifyWebhook();

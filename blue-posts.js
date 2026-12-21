@@ -161,7 +161,7 @@ export async function poll(directory, send, get = fetch) {
   if (!previous) for (const p of posts) seen.add(p.id);
   for (const post of previous ? pending : pending.slice(-1)) {
     if (previous && seen.has(post.id)) continue;
-    await send(announcement(post));
+    await send(announcement(post), { initial: !previous, blue: Boolean(post.blue || post.kind === "topic") });
     seen.add(post.id);
     if (post.blue) seen.add(post.blue.id);
     await writeFile(file + '.tmp', JSON.stringify([...seen].slice(-5000)));
@@ -177,4 +177,14 @@ export async function trackBluePosts(send) {
     catch (error) { console.error('Forever poll failed', error.code ?? error.message); }
     await sleep(60000);
   }
+}
+
+export function mentionSolstice(payload, roles) {
+  const matches = [...roles.values()].filter(role => role.name.toLowerCase() === 'solstice');
+  if (matches.length !== 1 || !/^\d{17,20}$/.test(matches[0].id)) {
+    console.warn('Expected one Solstice role. Sending without a mention.');
+    return payload;
+  }
+  const id = matches[0].id;
+  return { ...payload, content: '<@&' + id + '>', allowed_mentions: { parse: [], roles: [id] } };
 }
