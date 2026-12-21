@@ -2,71 +2,71 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { announceLatest, announcement, parseFeed, poll } from './blue-posts.js';
+import { parseBlizzard, parseNews, poll } from './blue-posts.js';
 
+const quote = 'With scheduled weekly maintenance we are increasing the damage of several abilities for Fire and Arcane players.';
+const blue = { id: 31414124, topic_id: 2457893, category_id: 347, topic_slug: 'mage-tuning-incoming-december-22',
+  topic_title: 'Mage Tuning Incoming - December 22', created_at: '2026-12-21T18:54:02Z',
+  post_number: 1, username: 'Kaivax', excerpt: quote };
+function article(id, category = 'Forever', title = 'Mage buffs', body = quote) {
+  return '<item><title>' + title + '</title><link>https://www.wowhead.com/news=' + id +
+    '/mage-buffs</link><category>' + category + '</category><description>New tuning @everyone</description>' +
+    '<content:encoded><![CDATA[' + body + ']]></content:encoded><pubDate>Mon, 21 Dec 2026 12:59:46 -0600</pubDate></item>';
+}
 const rss = (...items) => '<rss><channel>' + items.join('') + '</channel></rss>';
-const item = (id, title = 'WoW Forever Hotfixes', path = '/forever/blue-tracker/topic/us/') =>
-  '<item><title><![CDATA[' + title + ']]></title><link>' + path + id +
-  '</link><dc:creator>Kaivax</dc:creator><pubDate>Mon, 21 Dec 2026 17:00:00 GMT</pubDate>' +
-  '<description><![CDATA[<p>Changes &amp; tuning for @everyone</p>]]></description></item>';
-
-test('only US Forever links from the expected Wowhead section', () => {
-  const posts = parseFeed(rss(item('hotfix-1'), item(2, 'Retail update'),
-    item(3, 'WoW Forever EU maintenance'), item(4, undefined, '/blue-tracker/topic/eu/'),
-    item(5, undefined, 'https://fake.example/blue-tracker/topic/us/'),
-    item(6, undefined, '/blue-tracker/news/us/'), item(7, undefined, '/blue-tracker/topic/us/')), 'topic');
-  assert.deepEqual(posts.map(p => p.id), ['topic:7', 'topic:1']);
-  const card = announcement(posts[0]);
-  assert.deepEqual(card.allowed_mentions, { parse: [] });
-  assert.equal(card.embeds[0].description, 'Changes & tuning for @everyone');
-  assert.match(card.embeds[0].footer.text, /Hotfixes.*Kaivax/);
-  assert.equal(card.embeds[0].timestamp, '2026-12-21T17:00:00.000Z');
-  assert.match(card.embeds[0].url, /topic\/us\/7$/);
-});
-
-test('US news and forum replies retain US links and distinct IDs', () => {
-  assert.equal(parseFeed(rss(item(5, undefined, '/blue-tracker/news/us/')), 'news')[0].id, 'news:5');
-  assert.equal(parseFeed(rss(item('letter-42#post-55'), item('letter-42#post-56')), 'topic').length, 2);
-  assert.throws(() => parseFeed(rss(item(5, undefined, '/blue-tracker/topic/eu/')), 'topic'));
-});
-
-test('no backlog, durable deduplication and retry after a failed delivery', async t => {
+const feed = (topics, articles) => async url => {
+  if (url === 'https://us.forums.blizzard.com/en/wow/groups/blizzard-tracker/posts.json') {
+    return Response.json({ posts: topics });
+  }
+  assert.equal(url, 'https://www.wowhead.com/news/rss/all');
+  return articles ? new Response(articles) : new Response('', { status: 503 });
+};
+async function directory(t) {
   const dir = await mkdtemp(tmpdir() + '/solstice-');
   t.after(() => rm(dir, { recursive: true }));
-  const sent = [];
-  const run = (xml, send = body => sent.push(body.embeds[0].url)) =>
-    poll('topic', dir, send, async () => new Response(xml));
-  await assert.rejects(run('<html>blocked</html>'));
-  await run(rss(item(1)));
-  assert.equal(sent.length, 0);
-  const next = rss(item(3), item(2), item(2), item(1));
-  await assert.rejects(run(next, body => {
-    if (sent.length) throw Error('unavailable');
-    sent.push(body.embeds[0].url);
-  }));
-  await run(next);
-  await run(next);
-  assert.deepEqual(sent.map(url => url.split('/').pop()), ['2', '3']);
+  return dir;
+}
+
+test('Blizzard category identifies Mage tuning and individual replies without game keywords', () => {
+  const result = parseBlizzard({ posts: [blue, { ...blue, id: 44, post_number: 3 },
+    { ...blue, category_id: 999, topic_title: 'Forever' }] });
+  assert.deepEqual(result.map(p => p.id), ['blue:31414124', 'blue:44']);
+  assert.match(result[1].source, /2457893\/3$/);
 });
 
-test('upgrade sends one newest US card across both feeds and resumes normal polls', async t => {
-  const dir = await mkdtemp(tmpdir() + '/solstice-');
-  t.after(() => rm(dir, { recursive: true }));
+test('RSS requires Forever category and rejects EU-specific notices and foreign links', () => {
+  const result = parseNews(rss(article(1), article(2, 'Live', 'Forever'),
+    article(3, 'Forever', 'EU maintenance'), article(4).replace('www.wowhead.com', 'example.org')));
+  assert.deepEqual(result.map(p => p.id), ['article:1']);
+  assert.throws(() => parseNews('<html>blocked</html>'));
+});
+
+test('latest combined card once on upgrade, then only new IDs', async t => {
+  const dir = await directory(t);
   const sent = [];
-  const send = body => sent.push(body.embeds[0].url);
-  const get = async url => new Response(url.includes('/news/')
-    ? rss(item(4, undefined, '/blue-tracker/news/us/').replace('17:00', '18:00'),
-      item(5, undefined, '/blue-tracker/news/eu/').replace('17:00', '19:00'))
-    : rss(item(2), item(1)));
-  await poll('topic', dir, send, async () => new Response(rss(item(1))));
-  await assert.rejects(announceLatest(dir, send, async () => new Response('', { status: 403 })));
-  await assert.rejects(announceLatest(dir, () => { throw Error('Discord offline'); }, get));
-  assert.equal(await announceLatest(dir, send, get), true);
-  assert.equal(await announceLatest(dir, send, get), false);
-  await poll('news', dir, send, get);
-  await poll('topic', dir, send, get);
+  const send = payload => sent.push(payload);
+  const articles = rss(article(384317));
+  const get = feed([blue, { ...blue, id: 9, excerpt: 'Earlier', created_at: '2026-12-19T10:00:00Z' }], articles);
+  await poll(dir, send, get);
+  await poll(dir, send, get);
   assert.equal(sent.length, 1);
-  assert.match(sent[0], /news\/us\/4$/);
-  await poll('topic', dir, send, async () => new Response(rss(item(6), item(2))));
+  assert.deepEqual(sent[0].allowed_mentions, { parse: [] });
+  const card = sent[0].embeds[0];
+  assert.match(card.url, /mage-buffs-384317$/);
+  assert.match(card.fields[0].value, /topic\/us\/mage-tuning-incoming-december-22-2457893/);
+  await poll(dir, send, feed([blue, { ...blue, id: 45, post_number: 2 }], articles));
+  assert.equal(sent.length, 2);
+});
+
+test('failed initial read, failed send and partial outage preserve delivery state', async t => {
+  const dir = await directory(t);
+  const sent = [];
+  const send = body => sent.push(body);
+  await assert.rejects(poll(dir, send, feed([blue], null)));
+  const get = feed([blue], rss(article(1)));
+  await assert.rejects(poll(dir, () => { throw Error('offline'); }, get));
+  await poll(dir, send, get);
+  await poll(dir, send, feed([blue, { ...blue, id: 55, post_number: 3 }], null));
+  await poll(dir, send, get);
   assert.equal(sent.length, 2);
 });

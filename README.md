@@ -25,21 +25,18 @@ Rebuild and redeploy the stack from main. No new credentials are needed.
 The existing verified guild-chat webhook posts Solstice cards without pings.
 Set SOLSTICE_BLUE_POSTS=false and redeploy to pause announcements.
 
-Every five minutes the bot checks Wowhead's Forever US forum and news RSS feeds.
-Only US tracker links with Forever in the title or category, or a WoW Forever
-reference in the description, qualify. Explicit EU titles and categories are excluded.
-Entries without a Forever marker may be missed. Replies sharing a topic URL
-without a distinct post anchor count as one thread.
+SolsticeBot checks two feeds every 60 seconds.
 
-Look for "US Forever baseline" for both topic and news on first successful
-startup. On first deployment of this update (including upgrades), the bot posts
-only the newest dated US Forever entry across both feeds. It waits for both
-feeds and retries every five minutes on failure. Check for "Posted latest
-US Forever update" after Discord confirms delivery. The latest-v1.sent file
-prevents repeats on restart. Removing the volume resets this behavior. Keep the blue-posts volume
-and run one replica. Each feed stores up to 5,000 IDs and retries failed
-deliveries on the next poll while the entry remains available.
-If "US Forever poll failed" repeats, check outbound access to Wowhead
-and the feed format. Item links work independently.
+- Blizzard US group activity at https://us.forums.blizzard.com/en/wow/groups/blizzard-tracker/posts.json uses Forever category IDs 346, 347, 348, 352 and 355. Each reply has its own ID. Review the PTR category when Blizzard opens new test forums.
+- https://www.wowhead.com/news/rss/all provides news, including guides, tagged Forever. Wowhead has no region field per article. The bot accepts general news and excludes explicit EU and other non-US region names in titles and summaries. Unlabeled regional stories can still pass.
 
-Run node --test for offline feed and card tests.
+On first launch with this version, both feeds must succeed. The bot posts the newest
+story once and records earlier IDs silently. When an unseen article quotes an unseen
+US blue post within a day, the bot combines them into one card. Coverage that arrives
+in a later poll can appear separately.
+
+Keep the blue-posts volume and run one replica. The bot stores up to 5,000 IDs in
+/app/data/forever-v2.json after Discord confirms delivery. Removing the volume
+resets the initial announcement. After setup, either feed can operate while
+the other is unavailable. Failed sends retry while entries remain in the feeds.
+Look for "Posted US Forever update" in Komodo logs. Run node --test for offline tests.

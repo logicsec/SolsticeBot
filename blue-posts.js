@@ -1,8 +1,13 @@
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const root = 'https://www.wowhead.com/forever/blue-tracker';
-const listings = { topic: 'forums', news: 'news' };
+const feeds = {
+  topic: 'https://us.forums.blizzard.com/en/wow/groups/blizzard-tracker/posts.json',
+  news: 'https://www.wowhead.com/news/rss/all',
+};
+// Forever parent, general discussion, community, bug reports and 1.60.2 PTR.
+const categories = new Set([346, 347, 348, 352, 355]);
+const wowhead = 'https://www.wowhead.com';
 
 function field(xml, tag) {
   const raw = new RegExp('<' + tag + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + tag + '>', 'i').exec(xml)?.[1] ?? '';
@@ -15,34 +20,76 @@ function field(xml, tag) {
     }).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim();
 }
 
-export function parseFeed(xml, kind) {
+export function parseBlizzard(data) {
+  if (!Array.isArray(data?.posts) || !data.posts.length) throw Error('Invalid Blizzard tracker');
+  const posts = [];
+  for (const p of data.posts) {
+    if (!categories.has(p.category_id) || !Number.isSafeInteger(p.id) ||
+        !Number.isSafeInteger(p.topic_id) || !Number.isSafeInteger(p.post_number) ||
+        !/^[a-z0-9_-]+$/i.test(p.topic_slug ?? '') || !p.topic_title ||
+        !Number.isFinite(Date.parse(p.created_at))) continue;
+    const suffix = p.post_number === 1 ? '' : '#post-' + p.post_number;
+    posts.push({
+      id: 'blue:' + p.id, kind: 'topic', title: p.topic_title, date: p.created_at,
+      author: p.username || 'Blizzard', description: field('<body>' + p.excerpt + '</body>', 'body'),
+      url: wowhead + '/blue-tracker/topic/us/' + p.topic_slug + '-' + p.topic_id + suffix,
+      source: 'https://us.forums.blizzard.com/en/wow/t/' + p.topic_slug + '/' + p.topic_id + '/' + p.post_number,
+    });
+  }
+  return posts;
+}
+
+export function parseNews(xml) {
   if (!/<channel[\s>]/i.test(xml) || !/<\/rss>/i.test(xml)) throw Error('Invalid RSS');
   const items = [...xml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi)];
   if (!items.length || items.length !== (xml.match(/<item[\s>]/gi) ?? []).length) throw Error('Incomplete RSS');
-  const posts = new Map();
-  let recognized = 0;
+  const posts = [];
   for (const [, item] of items) {
-    let link;
-    try { link = new URL(field(item, 'link'), root + '/'); } catch { continue; }
-    if (link.origin !== 'https://www.wowhead.com' || link.username || link.password) continue;
-    const match = /^\/(?:forever\/)?blue-tracker\/(topic|news)\/us\/([\w%-]*-)?(\d+)\/?$/.exec(link.pathname);
-    if (!match || match[1] !== kind) continue;
-    recognized++;
+    if (field(item, 'category') !== 'Forever') continue;
     const title = field(item, 'title');
-    const category = field(item, 'category');
-    const description = field(item, 'description');
-    const forever = /\bforever\b/i.test(title + ' ' + category) ||
-      /\b(?:wow|world of warcraft)[: ]+forever\b/i.test(description);
-    if (!title || !forever ||
-        /\b(?:EU|Europe|European)\b/i.test(title + ' ' + category)) continue;
-    const slug = (match[2] ?? '') + match[3];
-    const anchor = /^#(?:post-?)?\d+$/.test(link.hash) ? link.hash : '';
-    const id = kind + ':' + match[3] + anchor;
-    posts.set(id, { id, kind, title, description, date: field(item, 'pubDate'),
-      author: field(item, 'dc:creator') || field(item, 'author'), url: root + '/' + kind + '/us/' + slug + anchor });
+    const date = field(item, 'pubDate');
+    const description = field(item, 'description').replace(/\s*Continue reading.*$/i, '');
+    // Wowhead categorizes by game, without a per-article region.
+    if (!title || !Number.isFinite(Date.parse(date)) ||
+        /\b(?:EU|Europe|European|OCE|Oceania|Asia|Korea|Taiwan|China)\b/i.test(title + ' ' + description)) continue;
+    let link;
+    try { link = new URL(field(item, 'link')); } catch { continue; }
+    if (link.origin !== wowhead || link.username || link.password) continue;
+    const legacy = /^\/news=(\d+)\/([\w%-]+)\/?$/.exec(link.pathname);
+    const current = /^\/(?:forever\/)?news\/([\w%-]+)-(\d+)\/?$/.exec(link.pathname);
+    if (!legacy && !current) continue;
+    const id = legacy ? legacy[1] : current[2];
+    const slug = legacy ? legacy[2] : current[1];
+    const image = /<media:content\s+url="(https:\/\/wow\.zamimg\.com\/[\w./-]+)"/i.exec(item)?.[1];
+    posts.push({ id: 'article:' + id, kind: 'news', title, description, date, image,
+      author: field(item, 'dc:creator') || 'Wowhead', body: field(item, 'content:encoded'),
+      url: wowhead + '/forever/news/' + slug + '-' + id });
   }
-  if (!recognized) throw Error('No US tracker links recognized');
-  return [...posts.values()].reverse();
+  return posts;
+}
+
+function normalize(text) {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+// Combine coverage only when the article quotes a substantial part of the US post.
+export function cards(posts) {
+  const ordered = [...posts].sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+  const topics = ordered.filter(p => p.kind === 'topic');
+  const linked = new Set();
+  const result = [];
+  for (const article of ordered.filter(p => p.kind === 'news')) {
+    const body = normalize(article.body);
+    const match = topics.find(p => {
+      const quote = normalize(p.description).slice(0, 100);
+      return !linked.has(p.id) && quote.length >= 75 && body.includes(quote) &&
+        Math.abs(Date.parse(p.date) - Date.parse(article.date)) < 86400000;
+    });
+    if (match) linked.add(match.id);
+    result.push(match ? { ...article, blue: match } : article);
+  }
+  return result.concat(topics.filter(p => !linked.has(p.id)))
+    .sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
 }
 
 function clip(text, limit) {
@@ -54,7 +101,7 @@ export function announcement(post) {
   const title = post.title.replace(/\s*— World of Warcraft — Blizzard News$/i, '');
   const [label, color] = /\bhotfix(es)?\b/i.test(title) ? ['Hotfixes', 0xe6b65c]
     : /\bpatch notes\b/i.test(title) ? ['Patch Notes', 0x52c7bc]
-    : post.kind === 'topic' ? ['Blue Post', 0x459bff] : ['Blizzard News', 0x9a90ed];
+    : post.kind === 'topic' ? ['Blue Post', 0x459bff] : ['News', 0x9a90ed];
   const excerpt = post.description.replace(/https?:\/\/\S+/gi, '')
     .replace(/\s*(?:read more|continue reading)\s*[…\.]*$/i, '').trim();
   const byline = /^[\p{L}\d .'-]{1,48}$/u.test(post.author) ? post.author : 'Blizzard';
@@ -64,55 +111,33 @@ export function announcement(post) {
     author: { name: 'Solstice  •  WoW Forever  /  US' },
     title: clip(title, 250),
     url: post.url,
-    footer: { text: [label, byline, 'Wowhead'].filter((s, i) => !i || !label.includes(s)).join('  •  ') },
+    footer: { text: [label, byline, 'Wowhead'].filter((s, i, all) => all.indexOf(s) === i).join('  •  ') },
   };
   if (excerpt && !post.title.includes(excerpt)) {
     embed.description = clip(excerpt, 320).replace(/([\\`*_~|<>\[\]])/g, '\\$1');
+  }
+  if (post.image) embed.image = { url: post.image };
+  const blue = post.blue ?? (post.kind === 'topic' ? post : null);
+  if (blue) {
+    const links = ['[Blizzard US](' + blue.source + ')'];
+    if (post.blue) links.unshift('[Blue Tracker](' + blue.url + ')');
+    embed.fields = [{ name: 'Official post · ' + blue.author, value: links.join('   •   ') }];
   }
   if (Number.isFinite(published)) embed.timestamp = new Date(published).toISOString();
   return { allowed_mentions: { parse: [] }, embeds: [embed] };
 }
 
 async function fetchPosts(kind, get) {
-  const response = await get(root + '/' + listings[kind] + '/us?rss=', {
+  const response = await get(feeds[kind], {
     redirect: 'error', signal: AbortSignal.timeout(15000),
-    headers: { Accept: 'application/rss+xml, application/xml, text/xml' },
+    headers: { Accept: kind === 'topic' ? 'application/json' : 'application/rss+xml, application/xml' },
   });
   if (!response.ok) throw Error('HTTP ' + response.status);
-  return parseFeed(await response.text(), kind);
+  return kind === 'topic' ? parseBlizzard(await response.json()) : parseNews(await response.text());
 }
 
-// Seed both feeds on upgrade too, even when a previous version saved a baseline.
-export async function announceLatest(directory, send, get = fetch) {
-  const marker = directory + '/latest-v1.sent';
-  try {
-    await readFile(marker);
-    return false;
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-  const feeds = await Promise.all(Object.keys(listings).map(async kind =>
-    [kind, await fetchPosts(kind, get)]));
-  const candidates = feeds.flatMap(([, posts]) => posts)
-    .filter(post => Number.isFinite(Date.parse(post.date)))
-    .sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
-  if (!candidates.length) throw Error('No dated US Forever posts found');
-  const latest = candidates[0];
-  for (const [kind, posts] of feeds) {
-    await updateFeed(kind, directory, send, posts, true);
-  }
-  await send(announcement(latest));
-  await writeFile(marker, latest.id);
-  console.log('Posted latest US Forever update:', latest.id);
-  return true;
-}
-
-export async function poll(kind, directory, send, get = fetch) {
-  await updateFeed(kind, directory, send, await fetchPosts(kind, get), false);
-}
-
-async function updateFeed(kind, directory, send, posts, seed) {
-  const file = directory + '/' + kind + '.json';
+export async function poll(directory, send, get = fetch) {
+  const file = directory + '/forever-v2.json';
   let previous;
   try {
     previous = JSON.parse(await readFile(file, 'utf8'));
@@ -120,47 +145,36 @@ async function updateFeed(kind, directory, send, posts, seed) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
+  const results = await Promise.allSettled(Object.keys(feeds).map(kind => fetchPosts(kind, get)));
+  const posts = [];
+  for (const [i, result] of results.entries()) {
+    if (result.status === 'fulfilled') posts.push(...result.value);
+    else {
+      console.error('Forever feed unavailable', Object.keys(feeds)[i], result.reason.message);
+      if (!previous) throw result.reason;
+    }
+  }
   const seen = new Set(previous ?? []);
-  async function save() {
-    await writeFile(file + '.tmp', JSON.stringify([...seen].slice(-5000)));
-    await rename(file + '.tmp', file);
-  }
-  if (!previous || seed) {
-    for (const post of posts) seen.add(post.id);
-    await save();
-    console.log('US Forever baseline:', kind, seen.size);
-    return;
-  }
-  for (const post of posts) {
-    if (seen.has(post.id)) continue;
+  const pending = cards(posts.filter(p => !seen.has(p.id)));
+  if (!pending.length) return;
+  // First successful snapshot after upgrade posts only the newest story.
+  if (!previous) for (const p of posts) seen.add(p.id);
+  for (const post of previous ? pending : pending.slice(-1)) {
+    if (previous && seen.has(post.id)) continue;
     await send(announcement(post));
     seen.add(post.id);
-    await save();
-    console.log('Posted US Forever update:', post.id);
+    if (post.blue) seen.add(post.blue.id);
+    await writeFile(file + '.tmp', JSON.stringify([...seen].slice(-5000)));
+    await rename(file + '.tmp', file);
+    console.log('Posted US Forever update', post.id, post.blue?.id ?? '');
   }
 }
 
 export async function trackBluePosts(send) {
-  console.log('Tracking US Forever blue posts every five minutes.');
-  let initialized = false;
+  console.log('Tracking Blizzard US and Wowhead Forever news every 60 seconds.');
   for (;;) {
-    if (!initialized) {
-      try {
-        const posted = await announceLatest('/app/data', send);
-        initialized = true;
-        if (posted) await sleep(300000);
-      } catch (error) {
-        console.error('US Forever latest announcement failed:', error.code ?? error.message);
-        await sleep(300000);
-        continue;
-      }
-    }
-    for (const kind of Object.keys(listings)) {
-      try { await poll(kind, '/app/data', send); }
-      catch (error) {
-        console.error('US Forever poll failed:', kind, error.code ?? error.message);
-      }
-    }
-    await sleep(300000);
+    try { await poll('/app/data', send); }
+    catch (error) { console.error('Forever poll failed', error.code ?? error.message); }
+    await sleep(60000);
   }
 }
